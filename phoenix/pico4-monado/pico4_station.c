@@ -968,12 +968,18 @@ pico4_station_control_open(struct pico4_station_control **out, const char *path,
 	// A runtime that ended without closing (killed) leaves its socket behind.
 	unlink(c->addr.sun_path);
 	if (bind(c->listen_fd, (const struct sockaddr *)&c->addr, sizeof(c->addr)) < 0 ||
-	    chmod(c->addr.sun_path, 0600) < 0 || listen(c->listen_fd, 2) < 0) {
+	    chmod(c->addr.sun_path, 0660) < 0 || listen(c->listen_fd, 2) < 0) {
 		int r = -errno;
 		close(c->listen_fd);
 		unlink(c->addr.sun_path);
 		free(c);
 		return r;
+	}
+	// The system Monado service runs as root, while its clients (Frame Shell, SteamVR) run
+	// as the steamos session user: hand the socket to that user. A runtime already running
+	// as the session user keeps it.
+	if (getuid() == 0 && chown(c->addr.sun_path, 1000, 1000) < 0) {
+		(void)chmod(c->addr.sun_path, 0666);
 	}
 	*out = c;
 	return 0;
