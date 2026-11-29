@@ -1,0 +1,58 @@
+--- a/src/xrt/auxiliary/util/u_space_overseer.c
++++ b/src/xrt/auxiliary/util/u_space_overseer.c
+@@ -837,6 +837,7 @@
+ 	bool ori_valid = (rel.relation_flags & XRT_SPACE_RELATION_ORIENTATION_VALID_BIT) != 0;
+ 
+ 	if (!pos_valid || !ori_valid) {
++		U_LOG_W("recenter_local_spaces: view pose invalid");
+ 		goto err_unlock;
+ 	}
+ 
+@@ -868,6 +869,35 @@
+ 	update_offset_write_locked(ulocal, &local_offset);
+ 	update_offset_write_locked(ulocal_floor, &local_floor_offset);
+ 
++	// The IPC server gives every client its own LOCAL/LOCAL_FLOOR spaces, so a
++	// game's view space is not semantic.local above. Recenter those as well,
++	// keeping each one's eye/floor height (only yaw and x/z move).
++	uint32_t app_spaces = 0;
++	for (uint32_t i = 0; i < XRT_MAX_CLIENT_SPACES; i++) {
++		struct u_space *uapp_local = u_space(xso->localspace[i]);
++		struct u_space *uapp_floor = u_space(xso->localfloorspace[i]);
++		struct xrt_pose app_local;
++		struct xrt_pose app_floor;
++
++		if (uapp_local != NULL && space_is_offset_compatible(uapp_local)) {
++			get_offset_or_ident_read_locked(uapp_local, &app_local);
++			app_local.orientation = rel.pose.orientation;
++			app_local.position.x = rel.pose.position.x;
++			app_local.position.z = rel.pose.position.z;
++			update_offset_write_locked(uapp_local, &app_local);
++			app_spaces++;
++		}
++		if (uapp_floor != NULL && space_is_offset_compatible(uapp_floor)) {
++			get_offset_or_ident_read_locked(uapp_floor, &app_floor);
++			app_floor.orientation = rel.pose.orientation;
++			app_floor.position.x = rel.pose.position.x;
++			app_floor.position.z = rel.pose.position.z;
++			update_offset_write_locked(uapp_floor, &app_floor);
++		}
++	}
++
++	U_LOG_W("Recentered local spaces (%u application spaces)", app_spaces);
++
+ 	// Push the events.
+ 	union xrt_session_event xse = XRT_STRUCT_INIT;
+ 
+@@ -1056,7 +1086,11 @@
+ 	get_offset_or_ident_read_locked(ufloor, &floor);
+ 
+ 	if (type == XRT_SPACE_REFERENCE_TYPE_STAGE) {
++		// A recenter or drag of the stage must move the floor that games use too.
++		floor.orientation = offset->orientation;
++		floor.position.x = offset->position.x;
+ 		floor.position.y = offset->position.y;
++		floor.position.z = offset->position.z;
+ 	} else if (type == XRT_SPACE_REFERENCE_TYPE_LOCAL) {
+ 		floor.orientation = offset->orientation;
+ 		floor.position.x = offset->position.x;

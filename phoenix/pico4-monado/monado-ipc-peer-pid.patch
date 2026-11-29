@@ -1,0 +1,64 @@
+--- a/src/xrt/ipc/server/ipc_server.h
++++ b/src/xrt/ipc/server/ipc_server.h
+@@ -154,6 +154,9 @@
+ 	//! Socket fd used for client comms
+ 	struct ipc_message_channel imc;
+ 
++	//! Peer pid in the service's pid namespace (SO_PEERCRED), 0 if unavailable.
++	pid_t peer_pid;
++
+ 	struct ipc_app_state client_state;
+ 
+ 
+--- a/src/xrt/ipc/server/ipc_server_process.c
++++ b/src/xrt/ipc/server/ipc_server_process.c
+@@ -38,6 +38,7 @@
+ #include <stdlib.h>
+ #include <stdbool.h>
+ #include <sys/types.h>
++#include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <fcntl.h>
+ #include <errno.h>
+@@ -1030,6 +1031,16 @@
+ 	ics->local_space_overseer_index = UINT32_MAX;
+ 	ics->client_state.id = id;
+ 	ics->imc.ipc_handle = ipc_handle;
++#if defined(XRT_OS_LINUX) || defined(XRT_OS_ANDROID)
++	// The pid a client reports is in its own pid namespace. A game in a
++	// container (Lepton/Android) then reports a pid that does not exist on the
++	// host, so remember the peer pid the kernel gives us here instead.
++	struct ucred peer_cred = {0};
++	socklen_t peer_cred_size = sizeof(peer_cred);
++	if (getsockopt(ipc_handle, SOL_SOCKET, SO_PEERCRED, &peer_cred, &peer_cred_size) == 0) {
++		ics->peer_pid = peer_cred.pid;
++	}
++#endif
+ 	ics->server = vs;
+ 	ics->server_thread_index = cs_index;
+ 	ics->io_active = true;
+--- a/src/xrt/ipc/server/ipc_server_handler.c
++++ b/src/xrt/ipc/server/ipc_server_handler.c
+@@ -363,6 +363,13 @@
+ {
+ 	ics->client_state.info = client_desc->info;
+ 	ics->client_state.pid = client_desc->pid;
++#if defined(XRT_OS_LINUX) || defined(XRT_OS_ANDROID)
++	// A containerised client (Lepton/Android, Flatpak) reports a pid from its
++	// own namespace. The pid in ours is the one to signal.
++	if (ics->peer_pid > 0) {
++		ics->client_state.pid = ics->peer_pid;
++	}
++#endif
+ 
+ 	struct u_pp_sink_stack_only sink;
+ 	u_pp_delegate_t dg = u_pp_sink_stack_only_init(&sink);
+@@ -375,7 +382,7 @@
+ 	P("Client info:");
+ 	PNT("id: %u", ics->client_state.id);
+ 	PNT("application_name: '%s'", client_desc->info.application_name);
+-	PNT("pid: %i", client_desc->pid);
++	PNT("pid: %i", ics->client_state.pid);
+ 	PNT("extensions:");
+ 
+ 	EXT(ext_hand_tracking_enabled);
