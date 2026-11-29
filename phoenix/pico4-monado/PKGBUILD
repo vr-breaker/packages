@@ -19,7 +19,7 @@
 # overlays (Overpressure Settings' dashboard tab, the first-run setup).
 pkgname=pico4-monado
 pkgver=25.1.0
-pkgrel=22
+pkgrel=23
 arch=(aarch64)
 url="https://monado.freedesktop.org"
 license=(BSL-1.0)
@@ -36,7 +36,7 @@ source=("monado::git+https://gitlab.freedesktop.org/monado/monado.git#commit=$_c
         monado-steamvr-presence.patch monado-steamvr-camera.patch monado-steamvr-room.patch
         monado-steamvr-pico-controller.patch monado-steamvr-roomview-mesh.patch monado-steamvr-floor.patch
         monado-steamvr-frame-rates.patch monado-steamvr-lenses-standby.patch monado-recenter-local.patch
-        monado-ipc-peer-pid.patch
+        monado-ipc-peer-pid.patch monado-display-refresh-rate.patch
         pico4_interface.h pico4_hmd.c pico4_ssc.h pico4_ssc.c test_pico4_ssc.c
         pico4_lens.h pico4_lens.c pico4_ipd.h pico4_ipd.c test_pico4_lens.c
         pico4_cam.h pico4_cam.c pico4_station.h pico4_station.c pico4_tcam.h pico4_tcam.c
@@ -73,6 +73,7 @@ sha256sums=(SKIP
             '4ea7235b043e92d3ccb9a21277868a7afb2d8963a03d93a1623de8681a136ac6'
             'd2128439d01d819720be7a4003e57f8fd5b3f5bebaa84e7c61591dbb44b77c6a'
             '2904dc08af6b58eecb86490b329070039c51181997a7f64cd04fb0ce10b61f12'
+            '94d6c3c6228cfa6416fe200e63bcf0488c106b64689ce58a1698942ee2c38004'
             'e712b477138e19966b8a4ba62758c096be2979664c7d97f40c1a1c91feeb5b8b'
             '7b45549338fbf50e7db10762b105108382c1aa6644cf27b0a763a0db79b935a3'
             '44160658b28ea1bb24c6c2fc9f378fba14ffe6b1ae4ae2e8b9cbbb44c5ce96ac'
@@ -184,6 +185,9 @@ prepare() {
   # Report the peer pid the kernel gives us: a containerised game reports a pid
   # from its own namespace, which the shell cannot signal on the host.
   patch -d monado -p1 < monado-ipc-peer-pid.patch
+  # The panel's refresh rates over XR_FB_display_refresh_rate: the direct-mode
+  # target reports them and commits a new mode in place, keeping the session.
+  patch -d monado -p1 < monado-display-refresh-rate.patch
 }
 
 build() {

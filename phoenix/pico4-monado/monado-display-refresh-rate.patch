@@ -1,0 +1,558 @@
+diff -ruN a/src/xrt/compositor/main/comp_target.h b/src/xrt/compositor/main/comp_target.h
+--- a/src/xrt/compositor/main/comp_target.h	2026-11-29 14:22:52.395227801 +0300
++++ b/src/xrt/compositor/main/comp_target.h	2026-11-29 14:22:52.396220760 +0300
+@@ -335,6 +335,19 @@
+ 	 */
+ 	xrt_result_t (*request_refresh_rate)(struct comp_target *ct, float display_refresh_rate_hz);
+ 
++	/*!
++	 * Apply a pending display refresh rate change, replacing the target's
++	 * display surface. Called on the compositor thread from create_images,
++	 * before the swapchain is re-created.
++	 *
++	 * @param ct                      The compositor target.
++	 * @param display_refresh_rate_hz The requested refresh rate, in Hz.
++	 *
++	 * @return true when the surface was replaced and the swapchain has to be
++	 * re-created.
++	 */
++	bool (*apply_refresh_rate)(struct comp_target *ct, float display_refresh_rate_hz);
++
+ 
+ 	/*!
+ 	 * Destroys this target.
+diff -ruN a/src/xrt/compositor/main/comp_target_swapchain.c b/src/xrt/compositor/main/comp_target_swapchain.c
+--- a/src/xrt/compositor/main/comp_target_swapchain.c	2026-11-29 14:22:52.400942259 +0300
++++ b/src/xrt/compositor/main/comp_target_swapchain.c	2026-11-29 14:22:52.403200166 +0300
+@@ -641,6 +641,24 @@
+ 	VkBool32 supported;
+ 	VkResult ret;
+ 
++	/*
++	 * A requested display refresh rate change replaces the display surface:
++	 * do it here, on the render thread, right before the swapchain is
++	 * re-created. The plane can only be used by one surface at a time.
++	 */
++	if (ct->apply_refresh_rate != NULL) {
++		int centihz = atomic_exchange(&cts->pending_refresh_rate_centihz, 0);
++		if (centihz != 0) {
++			float hz = (float)centihz / 100.f;
++			if (ct->apply_refresh_rate(ct, hz)) {
++				// The pacer keeps its own period; re-create it with the new one.
++				u_pc_destroy(&cts->upc);
++			} else {
++				COMP_ERROR(ct->c, "Failed to change the display refresh rate to %.2f Hz", hz);
++			}
++		}
++	}
++
+ 	int64_t now_ns = os_monotonic_get_ns();
+ 	// Some platforms really don't like the pacing_compositor code.
+ 	bool use_display_timing_if_available = cts->timing_usage == COMP_TARGET_USE_DISPLAY_IF_AVAILABLE;
+@@ -880,6 +898,14 @@
+ 	assert(cts->current_frame_id > 0);
+ 	assert(cts->current_frame_id <= UINT32_MAX);
+ 
++	/*
++	 * Report that the surface is out of date so the renderer re-creates the
++	 * swapchain; create_images applies the new display mode before doing so.
++	 */
++	if (atomic_load(&cts->pending_refresh_rate_centihz) != 0) {
++		return VK_ERROR_OUT_OF_DATE_KHR;
++	}
++
+ 	VkPresentInfoKHR present_info = {
+ 	    .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+ 	    .pNext = NULL,
+@@ -1089,6 +1115,26 @@
+ }
+ 
+ void
++comp_target_swapchain_remove_surface(struct comp_target_swapchain *cts)
++{
++	struct vk_bundle *vk = get_vk(cts);
++
++	destroy_image_views(cts);
++
++	if (cts->swapchain.handle != VK_NULL_HANDLE) {
++		vk->vkDestroySwapchainKHR(vk->device, cts->swapchain.handle, NULL);
++		cts->swapchain.handle = VK_NULL_HANDLE;
++	}
++
++	if (cts->surface.handle != VK_NULL_HANDLE) {
++		vk->vkDestroySurfaceKHR(vk->instance, cts->surface.handle, NULL);
++		cts->surface.handle = VK_NULL_HANDLE;
++	}
++
++	cts->base.image_count = 0;
++}
++
++void
+ comp_target_swapchain_cleanup(struct comp_target_swapchain *cts)
+ {
+ 	struct vk_bundle *vk = get_vk(cts);
+diff -ruN a/src/xrt/compositor/main/comp_target_swapchain.h b/src/xrt/compositor/main/comp_target_swapchain.h
+--- a/src/xrt/compositor/main/comp_target_swapchain.h	2026-11-29 14:22:52.398328660 +0300
++++ b/src/xrt/compositor/main/comp_target_swapchain.h	2026-11-29 14:22:52.399398966 +0300
+@@ -14,6 +14,8 @@
+ 
+ #include "main/comp_target.h"
+ 
++#include <stdatomic.h>
++
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -89,6 +91,23 @@
+ 	//! The current display used for direct mode, VK_NULL_HANDLE else.
+ 	VkDisplayKHR display;
+ 
++	//! The display mode of the current surface (direct mode).
++	VkDisplayModeKHR display_mode;
++
++	//! The size of the current display mode (direct mode).
++	uint32_t display_width;
++	uint32_t display_height;
++
++	//! The refresh rate of the current display mode, in Hz (direct mode).
++	float current_refresh_rate_hz;
++
++	/*!
++	 * A requested display refresh rate in centi-Hz, 0 when none. Written by
++	 * the compositor's client threads and consumed by the render thread,
++	 * which applies it while re-creating the swapchain.
++	 */
++	_Atomic int pending_refresh_rate_centihz;
++
+ 	struct
+ 	{
+ 		//! Must only be accessed from main compositor thread.
+@@ -167,6 +186,19 @@
+ void
+ comp_target_swapchain_cleanup(struct comp_target_swapchain *cts);
+ 
++/*!
++ * Destroy the current swapchain, its image views and the display surface.
++ *
++ * Used by direct mode targets that replace the surface to change the display
++ * mode. The renderer re-creates the swapchain afterwards.
++ *
++ * @protected @memberof comp_target_swapchain
++ *
++ * @ingroup comp_main
++ */
++void
++comp_target_swapchain_remove_surface(struct comp_target_swapchain *cts);
++
+ 
+ #ifdef __cplusplus
+ }
+diff -ruN a/src/xrt/compositor/main/comp_window_direct.c b/src/xrt/compositor/main/comp_window_direct.c
+--- a/src/xrt/compositor/main/comp_window_direct.c	2026-11-29 14:22:52.406942511 +0300
++++ b/src/xrt/compositor/main/comp_window_direct.c	2026-11-29 14:22:52.409942636 +0300
+@@ -13,6 +13,8 @@
+ 
+ #include "util/u_misc.h"
+ 
++#include "xrt/xrt_limits.h"
++
+ 
+ static inline struct vk_bundle *
+ get_vk(struct comp_target_swapchain *cts)
+@@ -73,6 +75,59 @@
+ 	COMP_PRINT_MODE(ct->c, "Listed %d modes", mode_count);
+ }
+ 
++static int
++mode_rate_centihz(uint32_t refresh_millihz)
++{
++	// DRM modes carry exact rates like 72.01 Hz; report whole Hz so that the
++	// value a client was given is also the value it can request.
++	return (int)((refresh_millihz + 500u) / 1000u) * 100;
++}
++
++/*!
++ * Find the display mode with the requested refresh rate, preferring the
++ * largest resolution when the panel offers several.
++ */
++static bool
++find_mode_for_rate(struct comp_target_swapchain *cts,
++                   VkDisplayKHR display,
++                   int centihz,
++                   VkDisplayModePropertiesKHR *out_props)
++{
++	struct vk_bundle *vk = get_vk(cts);
++	VkDisplayModePropertiesKHR *mode_properties = NULL;
++	uint32_t mode_count = 0;
++
++	VkResult ret = vk_enumerate_display_mode_properties( //
++	    vk,                                               //
++	    vk->physical_device,                              //
++	    display,                                          //
++	    &mode_count,                                      //
++	    &mode_properties);                                //
++	if (ret != VK_SUCCESS) {
++		COMP_ERROR(cts->base.c, "vk_enumerate_display_mode_properties: %s", vk_result_string(ret));
++		return false;
++	}
++
++	bool found = false;
++	for (uint32_t i = 0; i < mode_count; i++) {
++		VkDisplayModePropertiesKHR *props = &mode_properties[i];
++		if (mode_rate_centihz(props->parameters.refreshRate) != centihz) {
++			continue;
++		}
++		uint32_t pixels = props->parameters.visibleRegion.width * props->parameters.visibleRegion.height;
++		uint32_t best = found ? out_props->parameters.visibleRegion.width *
++		                            out_props->parameters.visibleRegion.height
++		                      : 0;
++		if (!found || pixels > best) {
++			*out_props = *props;
++			found = true;
++		}
++	}
++
++	free(mode_properties);
++	return found;
++}
++
+ static VkDisplayModeKHR
+ get_primary_display_mode(struct comp_target_swapchain *cts,
+                          VkDisplayKHR display,
+@@ -132,6 +187,8 @@
+ 	           props.parameters.visibleRegion.height, (float)props.parameters.refreshRate / 1000.);
+ 
+ 	int64_t new_frame_interval = (int64_t)(1000. * 1000. * 1000. * 1000. / props.parameters.refreshRate);
++	// The nominal rate as the clients see it, e.g. 72.01 Hz is reported as 72 Hz.
++	int centihz = mode_rate_centihz(props.parameters.refreshRate);
+ 
+ 	COMP_DEBUG(ct->c, "Updating compositor frame interval from %" PRIu64 " (%f Hz) to %" PRIu64 " (%f Hz)",
+ 	           ct->c->frame_interval_ns, 1000. * 1000. * 1000. / (float)ct->c->frame_interval_ns,
+@@ -139,6 +196,11 @@
+ 
+ 	ct->c->frame_interval_ns = new_frame_interval;
+ 
++	cts->display_mode = props.displayMode;
++	cts->display_width = props.parameters.visibleRegion.width;
++	cts->display_height = props.parameters.visibleRegion.height;
++	cts->current_refresh_rate_hz = (float)centihz / 100.f;
++
+ 	free(mode_properties);
+ 
+ 	*out_width = props.parameters.visibleRegion.width;
+@@ -159,18 +221,16 @@
+ 	return VK_DISPLAY_PLANE_ALPHA_GLOBAL_BIT_KHR;
+ }
+ 
+-
+-/*
+- *
+- * 'Exported' functions.
+- *
++/*!
++ * Create a display surface for a mode the caller already selected, without
++ * touching @ref comp_target_swapchain::surface.
+  */
+-
+-VkResult
+-comp_window_direct_create_surface(struct comp_target_swapchain *cts,
+-                                  VkDisplayKHR display,
+-                                  uint32_t width,
+-                                  uint32_t height)
++static VkResult
++create_surface_from_mode(struct comp_target_swapchain *cts,
++                         VkDisplayKHR display,
++                         VkDisplayModeKHR display_mode,
++                         uint32_t mode_width,
++                         uint32_t mode_height)
+ {
+ 	struct vk_bundle *vk = get_vk(cts);
+ 	VkDisplayPlanePropertiesKHR *plane_properties = NULL;
+@@ -196,38 +256,6 @@
+ 	free(plane_properties);
+ 	plane_properties = NULL;
+ 
+-	// Select the mode.
+-	uint32_t mode_width = 0, mode_height = 0;
+-	VkDisplayModeKHR display_mode = get_primary_display_mode( //
+-	    cts,                                                  //
+-	    display,                                              //
+-	    &mode_width,                                          //
+-	    &mode_height);                                        //
+-
+-	if (display_mode == VK_NULL_HANDLE) {
+-		COMP_ERROR(cts->base.c, "Failed to find display mode!");
+-		return VK_ERROR_INITIALIZATION_FAILED;
+-	}
+-
+-	/*
+-	 * This fixes a bug on NVIDIA Jetson. Note this isn't so much the NVIDIA
+-	 * Jetson fault, while the code was working on desktop, Monado did
+-	 * something wrong. What happned was that Monado would select a mode
+-	 * with one size, while then creating a VkSurface/VkSwapchain of a
+-	 * different size. This would work on hardware with scalers/panning
+-	 * modes. The NVIDIA Jetson apparently doesn't have support for that so
+-	 * failed when presenting. This patch makes sure that the VkSurface &
+-	 * VkSwapchain extents match the mode for all direct mode targets.
+-	 */
+-	if (mode_width != width || mode_height != height) {
+-		COMP_INFO(cts->base.c,
+-		          "Ignoring given extent %dx%d and using %dx%d from mode, bugs could happen otherwise.",
+-		          width,        //
+-		          height,       //
+-		          mode_width,   //
+-		          mode_height); //
+-	}
+-
+ 	// We need the capabilities of the selected plane.
+ 	VkDisplayPlaneCapabilitiesKHR plane_caps;
+ 	vk->vkGetDisplayPlaneCapabilitiesKHR(vk->physical_device, display_mode, plane_index, &plane_caps);
+@@ -270,6 +298,196 @@
+ 	return VK_SUCCESS;
+ }
+ 
++VkResult
++comp_window_direct_create_surface(struct comp_target_swapchain *cts,
++                                  VkDisplayKHR display,
++                                  uint32_t width,
++                                  uint32_t height)
++{
++	// Select the mode.
++	uint32_t mode_width = 0, mode_height = 0;
++	VkDisplayModeKHR display_mode = get_primary_display_mode( //
++	    cts,                                                  //
++	    display,                                              //
++	    &mode_width,                                          //
++	    &mode_height);                                        //
++
++	if (display_mode == VK_NULL_HANDLE) {
++		COMP_ERROR(cts->base.c, "Failed to find display mode!");
++		return VK_ERROR_INITIALIZATION_FAILED;
++	}
++
++	/*
++	 * This fixes a bug on NVIDIA Jetson. Note this isn't so much the NVIDIA
++	 * Jetson fault, while the code was working on desktop, Monado did
++	 * something wrong. What happned was that Monado would select a mode
++	 * with one size, while then creating a VkSurface/VkSwapchain of a
++	 * different size. This would work on hardware with scalers/panning
++	 * modes. The NVIDIA Jetson apparently doesn't have support for that so
++	 * failed when presenting. This patch makes sure the VkSurface &
++	 * VkSwapchain extents match the mode for all direct mode targets.
++	 */
++	if (mode_width != width || mode_height != height) {
++		COMP_INFO(cts->base.c,
++		          "Ignoring given extent %dx%d and using %dx%d from mode, bugs could happen otherwise.",
++		          width,        //
++		          height,       //
++		          mode_width,   //
++		          mode_height); //
++	}
++
++	return create_surface_from_mode(cts, display, display_mode, mode_width, mode_height);
++}
++
++/*
++ *
++ * Display refresh rate (XR_FB_display_refresh_rate)
++ *
++ */
++
++xrt_result_t
++comp_window_direct_get_refresh_rates(struct comp_target *ct, uint32_t *out_count, float *out_rates)
++{
++	struct comp_target_swapchain *cts = (void *)ct;
++	struct vk_bundle *vk = get_vk(cts);
++	VkDisplayModePropertiesKHR *mode_properties = NULL;
++	uint32_t mode_count = 0;
++
++	if (cts->display == VK_NULL_HANDLE) {
++		return XRT_ERROR_VULKAN;
++	}
++
++	VkResult ret = vk_enumerate_display_mode_properties( //
++	    vk,                                               //
++	    vk->physical_device,                              //
++	    cts->display,                                     //
++	    &mode_count,                                      //
++	    &mode_properties);                                //
++	if (ret != VK_SUCCESS) {
++		COMP_ERROR(ct->c, "vk_enumerate_display_mode_properties: %s", vk_result_string(ret));
++		return XRT_ERROR_VULKAN;
++	}
++
++	uint32_t count = 0;
++	for (uint32_t i = 0; i < mode_count && count < XRT_MAX_SUPPORTED_REFRESH_RATES; i++) {
++		float hz = (float)mode_rate_centihz(mode_properties[i].parameters.refreshRate) / 100.f;
++		bool seen = false;
++		for (uint32_t j = 0; j < count; j++) {
++			if (out_rates[j] == hz) {
++				seen = true;
++				break;
++			}
++		}
++		if (!seen) {
++			out_rates[count++] = hz;
++		}
++	}
++
++	free(mode_properties);
++
++	// Ascending, so the settings menu shows 72 Hz before 90 Hz.
++	for (uint32_t i = 1; i < count; i++) {
++		float hz = out_rates[i];
++		uint32_t j = i;
++		while (j > 0 && out_rates[j - 1] > hz) {
++			out_rates[j] = out_rates[j - 1];
++			j--;
++		}
++		out_rates[j] = hz;
++	}
++
++	*out_count = count;
++	return count > 0 ? XRT_SUCCESS : XRT_ERROR_VULKAN;
++}
++
++xrt_result_t
++comp_window_direct_get_current_refresh_rate(struct comp_target *ct, float *out_display_refresh_rate_hz)
++{
++	struct comp_target_swapchain *cts = (void *)ct;
++
++	if (cts->current_refresh_rate_hz <= 0.f) {
++		return XRT_ERROR_VULKAN;
++	}
++
++	*out_display_refresh_rate_hz = cts->current_refresh_rate_hz;
++	return XRT_SUCCESS;
++}
++
++xrt_result_t
++comp_window_direct_request_refresh_rate(struct comp_target *ct, float display_refresh_rate_hz)
++{
++	struct comp_target_swapchain *cts = (void *)ct;
++	VkDisplayModePropertiesKHR props;
++	int centihz = (int)(display_refresh_rate_hz * 100.f + 0.5f);
++
++	if (centihz <= 0 || cts->display == VK_NULL_HANDLE) {
++		return XRT_ERROR_VULKAN;
++	}
++	if (!find_mode_for_rate(cts, cts->display, centihz, &props)) {
++		return XRT_ERROR_VULKAN;
++	}
++
++	// Applied by the render thread in create_images, see present().
++	atomic_store(&cts->pending_refresh_rate_centihz, centihz);
++	return XRT_SUCCESS;
++}
++
++bool
++comp_window_direct_apply_refresh_rate(struct comp_target *ct, float display_refresh_rate_hz)
++{
++	struct comp_target_swapchain *cts = (void *)ct;
++	struct vk_bundle *vk = get_vk(cts);
++	VkDisplayModePropertiesKHR props;
++	int centihz = (int)(display_refresh_rate_hz * 100.f + 0.5f);
++
++	if (centihz <= 0 || cts->display == VK_NULL_HANDLE ||
++	    !find_mode_for_rate(cts, cts->display, centihz, &props)) {
++		COMP_ERROR(ct->c, "No display mode for %.2f Hz", display_refresh_rate_hz);
++		return false;
++	}
++
++	/*
++	 * A display plane can only be used by one surface at a time, so the old
++	 * surface has to go before the new one is created. The renderer re-creates
++	 * the swapchain right after this returns.
++	 */
++	comp_target_swapchain_remove_surface(cts);
++
++	VkResult ret = create_surface_from_mode(cts, cts->display, props.displayMode,
++	                                        props.parameters.visibleRegion.width,
++	                                        props.parameters.visibleRegion.height);
++	if (ret != VK_SUCCESS) {
++		COMP_ERROR(ct->c, "Failed to create the %.2f Hz display surface", display_refresh_rate_hz);
++		// Put the previous mode back so the headset does not go dark.
++		if (cts->display_mode != VK_NULL_HANDLE) {
++			create_surface_from_mode(cts, cts->display, cts->display_mode, cts->display_width,
++			                         cts->display_height);
++		}
++		return false;
++	}
++
++	/*
++	 * The WSI only commits the new timings when its connector is not active.
++	 * Releasing the display resets that state, so the next present does the
++	 * atomic modeset with the mode created above.
++	 */
++	if (vk->vkReleaseDisplayEXT != NULL) {
++		VkResult rel = vk->vkReleaseDisplayEXT(vk->physical_device, cts->display);
++		COMP_INFO(ct->c, "Display released for the mode change: %s", vk_result_string(rel));
++	} else {
++		COMP_WARN(ct->c, "No vkReleaseDisplayEXT, the panel may keep its current mode");
++	}
++
++	cts->display_mode = props.displayMode;
++	cts->display_width = props.parameters.visibleRegion.width;
++	cts->display_height = props.parameters.visibleRegion.height;
++	cts->current_refresh_rate_hz = (float)centihz / 100.f;
++	ct->c->frame_interval_ns = (int64_t)(1000. * 1000. * 1000. / ((float)centihz / 100.f));
++
++	COMP_INFO(ct->c, "Display refresh rate changed to %.2f Hz", cts->current_refresh_rate_hz);
++	return true;
++}
++
+ #ifdef VK_USE_PLATFORM_XLIB_XRANDR_EXT
+ 
+ int
+diff -ruN a/src/xrt/compositor/main/comp_window_direct.h b/src/xrt/compositor/main/comp_window_direct.h
+--- a/src/xrt/compositor/main/comp_window_direct.h	2026-11-29 14:22:52.405384945 +0300
++++ b/src/xrt/compositor/main/comp_window_direct.h	2026-11-29 14:22:52.406695209 +0300
+@@ -23,6 +23,23 @@
+                                   uint32_t width,
+                                   uint32_t height);
+ 
++/*
++ * Display refresh rate, for XR_FB_display_refresh_rate on a direct mode
++ * display.
++ */
++
++xrt_result_t
++comp_window_direct_get_refresh_rates(struct comp_target *ct, uint32_t *out_count, float *out_rates);
++
++xrt_result_t
++comp_window_direct_get_current_refresh_rate(struct comp_target *ct, float *out_display_refresh_rate_hz);
++
++xrt_result_t
++comp_window_direct_request_refresh_rate(struct comp_target *ct, float display_refresh_rate_hz);
++
++bool
++comp_window_direct_apply_refresh_rate(struct comp_target *ct, float display_refresh_rate_hz);
++
+ #ifdef VK_USE_PLATFORM_XLIB_XRANDR_EXT
+ 
+ int
+diff -ruN a/src/xrt/compositor/main/comp_window_vk_display.c b/src/xrt/compositor/main/comp_window_vk_display.c
+--- a/src/xrt/compositor/main/comp_window_vk_display.c	2026-11-29 14:22:52.415422709 +0300
++++ b/src/xrt/compositor/main/comp_window_vk_display.c	2026-11-29 14:22:52.421542184 +0300
+@@ -102,6 +102,12 @@
+ 	w->base.base.set_title = _update_window_title;
+ 	w->base.base.c = c;
+ 
++	// The panels offer several refresh rates on the same display mode list.
++	w->base.base.get_refresh_rates = comp_window_direct_get_refresh_rates;
++	w->base.base.get_current_refresh_rate = comp_window_direct_get_current_refresh_rate;
++	w->base.base.request_refresh_rate = comp_window_direct_request_refresh_rate;
++	w->base.base.apply_refresh_rate = comp_window_direct_apply_refresh_rate;
++
+ 	return &w->base.base;
+ }
+ 
+@@ -275,6 +281,8 @@
+ 
+ static const char *instance_extensions[] = {
+     VK_KHR_DISPLAY_EXTENSION_NAME,
++    // For vkReleaseDisplayEXT: it makes the WSI commit a new display mode.
++    VK_EXT_DIRECT_MODE_DISPLAY_EXTENSION_NAME,
+ };
+ 
+ static bool
