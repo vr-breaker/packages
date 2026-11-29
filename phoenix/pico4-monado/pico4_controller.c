@@ -59,6 +59,7 @@ enum
 	IN_BY_CLICK,
 	IN_BY_TOUCH,
 	IN_MENU_CLICK,
+	IN_CAPTURE_CLICK,
 	IN_SYSTEM_CLICK,
 	IN_TRIGGER_CLICK,
 	IN_TRIGGER_VALUE,
@@ -297,6 +298,9 @@ pico4_controller_update_inputs(struct xrt_device *xdev)
 	in[IN_BY_CLICK].value.boolean = (k.buttons & PICO4_BLEMCU_BTN_BY) != 0;
 	in[IN_BY_TOUCH].value.boolean = (k.touch & PICO4_BLEMCU_TOUCH_BY) != 0;
 	in[IN_MENU_CLICK].value.boolean = (k.buttons & PICO4_BLEMCU_BTN_APP) != 0;
+	// The right controller's dedicated capture button reports the APP bit.
+	in[IN_CAPTURE_CLICK].value.boolean =
+	    c->device == PICO4_BLEMCU_RIGHT && (k.buttons & PICO4_BLEMCU_BTN_APP) != 0;
 	in[IN_SYSTEM_CLICK].value.boolean = (k.buttons & PICO4_BLEMCU_BTN_HOME) != 0;
 	in[IN_TRIGGER_CLICK].value.boolean = (k.buttons & PICO4_BLEMCU_BTN_TRIGGER) != 0;
 	in[IN_TRIGGER_VALUE].value.vec1.x = k.trigger / 255.0f;
@@ -309,6 +313,7 @@ pico4_controller_update_inputs(struct xrt_device *xdev)
 	in[IN_STICK].value.vec2.y = sy < -1.0f ? -1.0f : sy;
 	in[IN_SQUEEZE_CLICK].value.boolean = (k.buttons & PICO4_BLEMCU_BTN_GRIP) != 0;
 	in[IN_SQUEEZE_VALUE].value.vec1.x = k.grip / 255.0f;
+
 	return XRT_SUCCESS;
 }
 
@@ -469,6 +474,9 @@ pico4_controller_create(int device,
 	c->base.destroy = pico4_controller_destroy;
 	c->base.supported.orientation_tracking = true;
 	c->base.supported.position_tracking = ctrack != NULL;
+	// The station's battery records are read in update_inputs; without the flag
+	// libmonado refuses device battery requests and clients see no charge.
+	c->base.supported.battery_status = true;
 	snprintf(c->base.str, XRT_DEVICE_NAME_LEN, "PICO 4 %s controller", left ? "left" : "right");
 	snprintf(c->base.serial, XRT_DEVICE_NAME_LEN, "PICO 4 %s controller", left ? "left" : "right");
 
@@ -478,6 +486,7 @@ pico4_controller_create(int device,
 	    [IN_BY_CLICK] = left ? XRT_INPUT_PICO4_Y_CLICK : XRT_INPUT_PICO4_B_CLICK,
 	    [IN_BY_TOUCH] = left ? XRT_INPUT_PICO4_Y_TOUCH : XRT_INPUT_PICO4_B_TOUCH,
 	    [IN_MENU_CLICK] = XRT_INPUT_PICO4_MENU_CLICK,
+	    [IN_CAPTURE_CLICK] = XRT_INPUT_PICO4_CAPTURE_CLICK,
 	    [IN_SYSTEM_CLICK] = XRT_INPUT_PICO4_SYSTEM_CLICK,
 	    [IN_TRIGGER_CLICK] = XRT_INPUT_PICO4_TRIGGER_CLICK,
 	    [IN_TRIGGER_VALUE] = XRT_INPUT_PICO4_TRIGGER_VALUE,
