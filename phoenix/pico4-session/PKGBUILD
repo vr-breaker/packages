@@ -7,7 +7,7 @@
 # the build.
 pkgname=pico4-session
 pkgver=2026.11.22
-pkgrel=1
+pkgrel=2
 pkgdesc="PICO 4 session: Valve's VR session started without a display manager, with SteamVR and Steam set up for the PICO 4"
 arch=(any)
 url="https://github.com/overpressure/phoenix/tree/main/docs"
@@ -54,6 +54,7 @@ source=(pico4-session
         vr-performance
         wait-first-run
         50-pico4-timezone.rules
+        50-pico4-network.rules
         frame-controller-remapping.json
         openvrpaths.vrpath
         steamvr.vrsettings
@@ -63,7 +64,9 @@ source=(pico4-session
         test_steam_proton_mapping.py
         test_vr_performance.py
         test_first_run_setup.py
-        test_atomupd.py)
+        test_atomupd.py
+        pico4-locale
+        pico4-locale.service)
 sha256sums=('6dd8cda751033318aca350f3dbbed8a29860431777488b4acc042e8f1b9572b3'
             '312fa36fde05ce021496965bd33fe9df9e5423538541ea2f61dddc77253aa1aa'
             '3f3639e206a29d8748c1eeccea22b6389592910080d021466b8add37ff1b8d37'
@@ -93,7 +96,7 @@ sha256sums=('6dd8cda751033318aca350f3dbbed8a29860431777488b4acc042e8f1b9572b3'
             '558048fb79304748a7fb83bf8c57dab7514e95dd746edf6e163b8fbae22e5722'
             '014822636025672f49994474db118134d49b8c807df577992e30132f4442cb9a'
             '7bac841b0850b271fc50711ab7bdb04bf29f679af5a877795ec61149e7c7a156'
-            'eb73a4a72c3b3559e0ec323739773343254bcfc78369871833a9136f02d67858'
+            '55bb8e4dbcd788ed33d25846d3b92d2a122f86a36009258e8b2f91e621fd2582'
             '76ef95a4f1ebb629b04d8d5df882e681f15ab2ad11f19941c50fe4c79c5dddeb'
             'cb5395cf33923315d8e3e7ab562e43fb144169dab5d676528b6d2cc127bc1ab5'
             '1e781ed5da2cded1a92e0e1d5d557e4da929b4aeddad829f9248e81a57bf5177'
@@ -101,16 +104,19 @@ sha256sums=('6dd8cda751033318aca350f3dbbed8a29860431777488b4acc042e8f1b9572b3'
             '4b4e905dec0723375b9af255225a1c8417fc633314807851cf7edb4d853b317e'
             '54fcd4dd29bd83a5fed18e801014343764d9121caf9379fe5f058301110cb984'
             'bb98e4cdcb830378eac146680f815de362097e217da8a474c682606e694aed98'
+            '21dee605002cc22e791431ce8717d1f72edd129c71ea0d40bf2867d47a30bb87'
             '5a154fdb20619c372a353ab650aa7a55048a31860590c823a33f55ea01f7242b'
             '93975c1d0aadb1c988c8b85c15ec7b3df3e4319f232058ab12b1fe0409aab945'
             '5d9ff1a34c566235fc9096add9df814e45f7fcc04f21595bbdeec5d6176119f4'
-            '7b6ddf3bab19be7597adb3d50c478b5ee0b86b34fbef504fedf5a0c4d9902c01'
+            '1a0c62f268547d0c2a4c754ec23a61425a3eef19076b634db64f21af3d058005'
             '22d7e8477290bb517fe38e99525e86333d64fe59fe2e867f042d0bc7a349e35b'
             '6d82af321ff0d4987f0c8e58f02b8d0bce90904b9e53c6d7321d478bfeac805f'
             '6ec565db07ed8b08cdfac49afada3f319a4c010c225635fb6062c6f5310f3883'
             '0d023d0e215d653db55842eb38a033a453560899385a774bea4edf6c11f5ae2e'
             'fb6e493979863bb31fbfc8e8fc12f25a5f3fabd6bf36f4ef2360cafca1d905e0'
-            'f1ccf770b2bca31d4e4e9fc5eaf74cf686b6795febdac0e968bba34daf3b67e6')
+            'f1ccf770b2bca31d4e4e9fc5eaf74cf686b6795febdac0e968bba34daf3b67e6'
+            '87359723110b5aef6c77d0af4faa636cecd63079f63b3a1712b6a9339b2f51e1'
+            '7b2bffeb5fad00cbaff5d0fda148eeb1253c0e36ffd937a6404c3f718d06191c')
 
 build() {
   python3 -B -m unittest test_session_units test_steamvr_settings test_steam_proton_mapping test_vr_performance test_first_run_setup test_atomupd
@@ -126,6 +132,8 @@ package() {
   install -Dm755 steamos-set-timezone "$pkgdir/usr/bin/steamos-polkit-helpers/steamos-set-timezone"
   install -Dm755 steamos-update "$pkgdir/usr/bin/steamos-polkit-helpers/steamos-update"
   install -Dm644 pico4-kthread-priorities.service "$pkgdir/usr/lib/systemd/system/pico4-kthread-priorities.service"
+  install -Dm644 pico4-locale.service "$pkgdir/usr/lib/systemd/system/pico4-locale.service"
+  install -Dm755 pico4-locale "$pkgdir/usr/bin/pico4-locale"
   install -Dm644 pico4-monado.service "$pkgdir/usr/lib/systemd/system/pico4-monado.service"
   install -Dm644 pico4-monado.socket "$pkgdir/usr/lib/systemd/system/pico4-monado.socket"
   install -Dm644 pico4-session.service "$pkgdir/usr/lib/systemd/system/pico4-session.service"
@@ -154,6 +162,7 @@ package() {
   install -Dm755 vr-performance "$pkgdir/usr/libexec/pico4/vr-performance"
   install -Dm755 wait-first-run "$pkgdir/usr/libexec/pico4/wait-first-run"
   install -Dm644 50-pico4-timezone.rules "$pkgdir/usr/share/polkit-1/rules.d/50-pico4-timezone.rules"
+  install -Dm644 50-pico4-network.rules "$pkgdir/usr/share/polkit-1/rules.d/50-pico4-network.rules"
   install -Dm644 frame-controller-remapping.json "$pkgdir/usr/share/pico4/frame-controller-remapping.json"
   install -Dm644 openvrpaths.vrpath "$pkgdir/usr/share/pico4/openvrpaths.vrpath"
   install -Dm644 steamvr.vrsettings "$pkgdir/usr/share/pico4/steamvr.vrsettings"

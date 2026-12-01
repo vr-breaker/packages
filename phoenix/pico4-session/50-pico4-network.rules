@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Unlicense
+// Frame Shell (the session user) manages Wi-Fi and Bluetooth from the headset,
+// and sets the system locale when the language changes in its settings; this is
+// a single-user device, and the shell has no root helper.
+polkit.addRule(function (action, subject) {
+	if (subject.user !== "steamos") {
+		return polkit.Result.NOT_HANDLED;
+	}
+	if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 ||
+	    action.id.indexOf("org.bluez.") === 0) {
+		return polkit.Result.YES;
+	}
+	if (action.id === "org.freedesktop.locale1.set-locale") {
+		return polkit.Result.YES;
+	}
+	return polkit.Result.NOT_HANDLED;
+});

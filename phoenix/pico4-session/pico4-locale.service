@@ -1,0 +1,17 @@
+[Unit]
+# SPDX-License-Identifier: Unlicense
+# The Frame Shell's languages for all programs: a writable locale directory is
+# bind-mounted over the image's read-only /usr/lib/locale. systemd-localed then
+# generates a newly selected locale there, and /etc/locale.conf holds it.
+Description=Frame Shell system locales
+After=local-fs.target
+Before=systemd-localed.service pico4-session.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/pico4-locale
+ExecStop=/bin/umount /usr/lib/locale
+
+[Install]
+WantedBy=multi-user.target

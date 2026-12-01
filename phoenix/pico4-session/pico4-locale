@@ -1,0 +1,32 @@
+#!/bin/sh
+# SPDX-License-Identifier: Unlicense
+# The languages offered by the Frame Shell, usable by every program on the
+# device. `/usr` is read-only, so the compiled locales live in a writable
+# directory and are bind-mounted over `/usr/lib/locale`; systemd-localed then
+# generates a newly selected locale there (the polkit rule lets the session user
+# change it). The unit runs before the session so apps started there see it.
+set -eu
+
+lower=/usr/lib/locale
+store=/var/lib/pico4/locale
+
+if mountpoint -q "$lower"; then
+	exit 0
+fi
+
+mkdir -p "$store"
+# Keep the C locale, which every program falls back to.
+if [ ! -d "$store/C.utf8" ]; then
+	cp -a "$lower/C.utf8" "$store/"
+fi
+
+# Pre-generate the shell's languages so the first language change does not wait
+# for localedef. A missing source is not fatal: systemd-localed can generate the
+# requested locale later.
+for locale in en_US en_GB pl_PL ja_JP de_DE it_IT zh_CN es_ES ru_RU; do
+	if [ ! -d "$store/$locale.UTF-8" ]; then
+		localedef -i "$locale" -f UTF-8 "$store/$locale.UTF-8" 2>/dev/null || true
+	fi
+done
+
+mount --bind "$store" "$lower"
