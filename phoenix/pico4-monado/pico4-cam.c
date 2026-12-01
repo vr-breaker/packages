@@ -50,7 +50,7 @@
  *       ble_mcu to about 90 events per second a few minutes after it started.
  *
  *   pico4-cam rgb [--frames N] [--out DIR] [--exposure LINES] [--gain G]
- *       The RGB camera alone (slot 4, 2328x1748 RGGB at 50 fps, free-running: no
+ *       The RGB camera alone (slot 4, 2328x1748 RGGB at 72 fps, free-running: no
  *       station); see cmd_rgb().
  *
  * -v (before or after the command) logs progress to stderr. Exit status 0 means

@@ -29,15 +29,16 @@ extern "C" {
 #define PICO4_CAM_HEIGHT 480 //!< Scene rows reported to callers.
 /*!
  * The IMX471 RGB camera, sensor slot 4: 2328x1748 RAW10 (RGGB, the 2x2-binned array),
- * free-running at 50 fps on four lanes, with no metadata line. It streams through the same
- * pico4_cam as the tracking cameras.
+ * free-running at 72 fps on four lanes, with no metadata line. The stock mode is 50 fps
+ * (frame length 4520); the port shortens the frame length to 3139 so the room view moves
+ * with the head. It streams through the same pico4_cam as the tracking cameras.
  */
 #define PICO4_CAM_RGB_SLOT 4
 #define PICO4_CAM_RGB_WIDTH 2328
 #define PICO4_CAM_RGB_HEIGHT 1748
 #define PICO4_CAM_RGB_BLACK 64     //!< Black level of the 10-bit samples.
-#define PICO4_CAM_RGB_LINE_NS 4425 //!< One line of the 50 fps mode (frame length 4520).
-#define PICO4_CAM_RGB_MAX_LINES 4510 //!< Longest exposure in lines: frame length less 10.
+#define PICO4_CAM_RGB_LINE_NS 4425 //!< One line of the 72 fps mode (frame length 3139).
+#define PICO4_CAM_RGB_MAX_LINES 3129 //!< Longest exposure in lines: frame length less 10.
 #define PICO4_CAM_SLOTS 5          //!< Sensor slots this module drives: the OV7251s and the IMX471.
 #define PICO4_CAM_RING_MIN 4
 #define PICO4_CAM_RING_MAX 8

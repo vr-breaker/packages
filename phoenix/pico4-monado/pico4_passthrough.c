@@ -16,12 +16,15 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -68,7 +71,7 @@ struct pico4_passthrough
 //! Exposure the room view's RGB camera aims at: 18 % grey of white, in linear counts (white 959).
 #define RGB_TARGET (0.18 * (1023 - PICO4_PASSTHROUGH_RGB_BLACK))
 #define RGB_FLICKER_LINES 2260 //!< 1/100 s: a whole mains-flicker period at 50 Hz.
-#define RGB_MAX_LINES 4510     //!< The 50 fps mode's longest exposure.
+#define RGB_MAX_LINES 3129     //!< The 72 fps mode's longest exposure.
 #define RGB_MAX_GAIN 256       //!< 16x analog.
 #define RGB_READOUT_NS (1748ll * PICO4_PASSTHROUGH_RGB_LINE_NS)
 
@@ -300,14 +303,17 @@ export_run(void *arg)
 	struct pico4_roomview *rv = p->roomview;
 	uint64_t after = 0;
 	if (p->rgb) {
-		// An RGB frame (8 MB of samples) converts in about 10 ms on the Cortex-A77 cores 4-6 and
-		// in 22 ms on the little cores at their usual clock (measured): longer than a frame's 20 ms.
+		// An RGB frame (8 MB of samples) converts in about 7.5 ms with -O2 on the Cortex-A77
+		// cores 4-6 and in 22 ms on the little cores at their usual clock (measured). At 72 fps
+		// a frame is 13.9 ms, so the thread takes a small priority boost to keep its slot while
+		// the client and the compositor share the same cores.
 		cpu_set_t big;
 		CPU_ZERO(&big);
 		for (int cpu = 4; cpu <= 6; cpu++) {
 			CPU_SET(cpu, &big);
 		}
 		pthread_setaffinity_np(pthread_self(), sizeof(big), &big);
+		setpriority(PRIO_PROCESS, 0, -10);
 	}
 	while (!__atomic_load_n(&p->export_stop, __ATOMIC_ACQUIRE)) {
 		int64_t seen = __atomic_load_n(&rv->producer_ns, __ATOMIC_ACQUIRE);
@@ -350,10 +356,23 @@ pico4_passthrough_export(struct pico4_passthrough *p, const char *path, pico4_pa
 	if ((size_t)info->width * info->height > PICO4_ROOMVIEW_PIXELS && !p->rgb) {
 		return false;
 	}
-	int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	// The file is created by whoever comes first: pico4-roomview as the user (SteamVR), or this
+	// as root (Frame Shell's service). O_CREAT on another user's file in the sticky /dev/shm is
+	// refused by fs.protected_regular even for root, so only create it when it is not there.
+	int fd = open(path, O_RDWR | O_CLOEXEC);
+	if (fd < 0 && errno == ENOENT) {
+		fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	}
 	if (fd < 0) {
 		return false;
 	}
+	// The compositor runs as root, the session user reads the frames and reports itself alive
+	// through this file (pico4-roomview runs as the user in SteamVR).
+	struct group *video = getgrnam("video");
+	if (video != NULL) {
+		(void)fchown(fd, (uid_t)-1, video->gr_gid);
+	}
+	(void)fchmod(fd, 0660);
 	if (ftruncate(fd, sizeof(struct pico4_roomview)) != 0) {
 		close(fd);
 		return false;

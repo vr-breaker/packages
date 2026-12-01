@@ -63,6 +63,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 DEBUG_GET_ONCE_LOG_OPTION(pico4_log, "PICO4_LOG", U_LOGGING_INFO)
@@ -71,6 +72,11 @@ DEBUG_GET_ONCE_NUM_OPTION(pico4_imu_rate, "PICO4_IMU_RATE", 1000)
 //! 30 Hz instead of 25 for the room view; docs/xr.md#passthrough).
 DEBUG_GET_ONCE_NUM_OPTION(pico4_camera_hz, "PICO4_CAMERA_HZ", 50)
 DEBUG_GET_ONCE_OPTION(pico4_calibration, "PICO4_CALIBRATION_DIR", "/usr/share/qcom/pico4/calibration")
+/*!
+ * Share the cameras in the room view's shared memory (pico4_roomview.h) without SteamVR, for a
+ * compositor that reads it itself (Frame Shell's passthrough background).
+ */
+DEBUG_GET_ONCE_BOOL_OPTION(pico4_roomview_export, "PICO4_ROOMVIEW_EXPORT", false)
 /*!
  * Correct chromatic aberration in the distortion pass. Off by default, as on
  * PICO OS (sdk_chromaticStaus 0): three separate texture reads per pixel cost
@@ -116,6 +122,12 @@ DEBUG_GET_ONCE_OPTION(pico4_fusion_csv, "PICO4_FUSION_CSV", NULL)
 #define PICO4_BATTERY "/sys/class/power_supply/battery"
 //! The panels' backlight (the panel driver's).
 #define PICO4_BACKLIGHT_POWER "/sys/class/backlight/pico4-panel/bl_power"
+//! The slider's level, remembered here: the MCU has no query for the backlight level.
+#define PICO4_BRIGHTNESS_FILE "/data/var/lib/pico4-monado/brightness"
+//! gd32ipdservice's level without a configuration, so a first start looks as before.
+#define PICO4_BRIGHTNESS_DEFAULT 63
+//! The dimmest level the slider can pick (its 1 %); level 0 leaves the panel off.
+#define PICO4_BRIGHTNESS_MIN 3
 //! Gyro samples ignored after enabling (the accelerometer settles), then averaged for the start pose.
 #define PICO4_WARMUP_SKIP 100
 #define PICO4_WARMUP_AVERAGE 100
@@ -217,6 +229,9 @@ struct pico4_hmd
 	//! Lens separation read from the IPD MCU, metres.
 	double ipd_m; //!< Written by the IPD thread, read with relaxed atomics.
 	struct os_thread_helper ipd_oth;
+
+	//! The last SetBrightness level, 1..255 (only the slider's IPC thread touches it).
+	uint16_t brightness;
 
 	//! The newest gyro sample's time: the 3DoF filter needs each one later than the last.
 	int64_t last_gyro_ns;
@@ -812,6 +827,76 @@ set_backlight(struct pico4_hmd *h, bool on)
 	close(fd);
 }
 
+//! The level the slider last showed, or gd32ipdservice's without a saved one.
+static uint16_t
+load_brightness(void)
+{
+	FILE *f = fopen(PICO4_BRIGHTNESS_FILE, "re");
+	unsigned level = 0;
+	bool ok = f != NULL && fscanf(f, "%u", &level) == 1 && level >= 1 && level <= PICO4_BRIGHTNESS_MAX;
+	if (f != NULL) {
+		fclose(f);
+	}
+	return ok ? (uint16_t)level : PICO4_BRIGHTNESS_DEFAULT;
+}
+
+static void
+save_brightness(uint16_t level)
+{
+	if (mkdir("/data/var/lib/pico4-monado", 0755) != 0 && errno != EEXIST) {
+		return;
+	}
+	FILE *f = fopen(PICO4_BRIGHTNESS_FILE, "we");
+	if (f == NULL) {
+		return;
+	}
+	fprintf(f, "%u\n", level);
+	fclose(f);
+}
+
+static xrt_result_t
+pico4_hmd_get_brightness(struct xrt_device *xdev, float *out_brightness)
+{
+	if (xdev == NULL || out_brightness == NULL) {
+		return XRT_ERROR_NOT_IMPLEMENTED;
+	}
+	*out_brightness = pico4_hmd(xdev)->brightness / (float)PICO4_BRIGHTNESS_MAX;
+	return XRT_SUCCESS;
+}
+
+static xrt_result_t
+pico4_hmd_set_brightness(struct xrt_device *xdev, float brightness, bool relative)
+{
+	if (xdev == NULL) {
+		return XRT_ERROR_NOT_IMPLEMENTED;
+	}
+	struct pico4_hmd *h = pico4_hmd(xdev);
+	float value = brightness;
+	if (relative) {
+		value += h->brightness / (float)PICO4_BRIGHTNESS_MAX;
+	}
+	if (value < 0.0f) {
+		value = 0.0f;
+	}
+	if (value > 1.0f) {
+		value = 1.0f;
+	}
+	// Level 0 leaves the panel off; the slider's bottom end is 1 %, the dimmest lit
+	// level, so it always leaves a way back to a visible screen.
+	unsigned level = (unsigned)lroundf(value * PICO4_BRIGHTNESS_MAX);
+	if (level < PICO4_BRIGHTNESS_MIN) {
+		level = PICO4_BRIGHTNESS_MIN;
+	}
+	int ret = pico4_brightness_write(PICO4_IPD_DEVICE, (uint16_t)level);
+	if (ret < 0) {
+		P4_WARN(h, "Brightness %u: %s", level, strerror(-ret));
+		return XRT_ERROR_OUTPUT_REQUEST_FAILURE;
+	}
+	h->brightness = (uint16_t)level;
+	save_brightness(h->brightness);
+	return XRT_SUCCESS;
+}
+
 //! Reset the controller radio: the controllers reconnect and camera sync becomes possible.
 static void
 setup_station(struct pico4_hmd *h)
@@ -1357,6 +1442,9 @@ pico4_hmd_create(void)
 	h->base.get_visibility_mask = pico4_hmd_get_visibility_mask;
 	h->base.destroy = pico4_hmd_destroy;
 	h->base.get_battery_status = pico4_hmd_get_battery_status;
+	h->base.get_brightness = pico4_hmd_get_brightness;
+	h->base.set_brightness = pico4_hmd_set_brightness;
+	h->base.supported.brightness_control = true;
 	h->base.name = XRT_DEVICE_GENERIC_HMD;
 	h->base.device_type = XRT_DEVICE_TYPE_HMD;
 	h->base.inputs[0].name = XRT_INPUT_GENERIC_HEAD_POSE;
@@ -1379,6 +1467,24 @@ pico4_hmd_create(void)
 		}
 	}
 	set_backlight(h, true); // A session that ended in standby without closing.
+
+	// Put the panel back to the slider's last level. The MCU keeps its level across a
+	// restart, so this is only needed after the MCU lost power (gd32ipdservice's wake
+	// then sets its own level), or for the very first start. An asleep MCU needs a
+	// moment to answer, so try a few times.
+	h->brightness = load_brightness();
+	int brightness_ret = -ETIMEDOUT;
+	for (int i = 0; i < 5 && brightness_ret < 0; i++) {
+		brightness_ret = pico4_brightness_write(PICO4_IPD_DEVICE, h->brightness);
+		if (brightness_ret < 0) {
+			os_nanosleep(U_TIME_1MS_IN_NS * 20);
+		}
+	}
+	if (brightness_ret < 0) {
+		P4_WARN(h, "Brightness %u: %s", h->brightness, strerror(-brightness_ret));
+	} else {
+		P4_INFO(h, "Brightness %u", h->brightness);
+	}
 	if (os_thread_helper_init(&h->oth) != 0 || !setup_display(h)) {
 		P4_ERROR(h, "Failed to set up the device");
 		goto fail;
@@ -1542,6 +1648,12 @@ pico4_autoprobe(struct xrt_auto_prober *xap,
 		return 0;
 	}
 	struct pico4_hmd *h = pico4_hmd(xdev);
+	if (debug_get_bool_option_pico4_roomview_export()) {
+		// The SteamVR driver starts the room view's export itself (pico4_hmd_camera_info);
+		// without it, start it for the compositor that reads the shared memory.
+		struct pico4_passthrough_info info;
+		pico4_hmd_camera_info(xdev, &info);
+	}
 	int count = 0;
 	out_xdevs[count++] = xdev;
 	for (int i = 0; i < 2; i++) {
